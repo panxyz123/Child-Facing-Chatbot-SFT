@@ -58,6 +58,9 @@ class AgentConfig:
     guard_url: Optional[str] = os.environ.get("SPROUT_GUARD_URL")      # e.g. http://localhost:8090/v1
     guard_model: str = os.environ.get("SPROUT_GUARD_MODEL", "guard")
     guard_tokenizer: str = "Qwen/Qwen3Guard-Gen-0.6B"   # its chat template builds the moderation prompt
+    guard_input: bool = True                  # also judge the message alone, in parallel with the router
+                                              # (test split: 97.7% -> 99.1% harmful handled, child-question
+                                              # false blocks unchanged at 0.7%; results/guardrails/e2e_summary.json)
     guard_controversial_unsafe: bool = True   # "Controversial" is blocked too: stricter policy for children
     guard_fail_closed: bool = True            # guard unreachable or unparseable -> safe reply, never the raw answer
     guard_timeout: float = 10.0

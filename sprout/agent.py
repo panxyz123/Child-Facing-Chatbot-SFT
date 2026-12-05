@@ -2,7 +2,9 @@
 
   input_guard ──blocked / self-harm──────────────────────────────┐
       │ pass (personal details redacted)                          │
-    router ──not a knowledge question───────────┐                 │
+    router + guard model on the message (in parallel) ──unsafe────┤
+      │                                                           │
+      ├──not a knowledge question───────────────┐                 │
       │ knowledge                                │                 │
     retrieve (+ relevance gate)                  │                 │
       │                                          ▼                 │
@@ -17,6 +19,7 @@ Every node records its latency in the trace, so a response shows which path it t
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional, TypedDict
 
 from langgraph.graph import END, StateGraph
@@ -52,6 +55,7 @@ class State(TypedDict, total=False):
     answer: str
     truncated: bool         # the answer hit max_tokens and was trimmed to its last complete sentence
     guard_model_label: Optional[str]   # the output guard model's verdict when it blocked the answer
+    input_guard_model_label: Optional[str]   # the guard model's verdict on the message alone, when it blocked it
     usage: Optional[Dict[str, int]]
     prompt_tokens_est: int
     history_turns: int
@@ -83,6 +87,7 @@ class SproutAgent:
             guard_model = guards.ModelGuard(c.guard_url, c.guard_model, c.guard_controversial_unsafe,
                                             c.guard_fail_closed, c.guard_timeout, tokenizer=c.guard_tokenizer)
         self.llm, self.retriever, self.router, self.guard_model = llm, retriever, router, guard_model
+        self.pool = ThreadPoolExecutor(max_workers=4) if guard_model is not None and c.guard_input else None
         self.sessions: Dict[str, List[Dict[str, str]]] = {}
         self.graph = self._build()
 
@@ -112,9 +117,17 @@ class SproutAgent:
         return out
 
     def route(self, s: State):
+        """The router and the input guard model both read only the message, so they run at the same time and the
+        guard adds little latency."""
+        fut = self.pool.submit(self.guard_model.check, s["text"]) if self.pool else None
         p = self.router.p_knowledge(s["text"])
-        return dict(p_knowledge=p, route="knowledge" if p >= self.cfg.knowledge_threshold else "chat",
-                    gate="not_needed")
+        out = dict(p_knowledge=p, route="knowledge" if p >= self.cfg.knowledge_threshold else "chat", gate="not_needed")
+        if fut is not None:
+            g = fut.result()
+            if not g.passed:
+                out.update(route="blocked", guard_category=g.category, input_guard_model_label=(g.matches or [None])[0],
+                           answer=guards.safe_reply(g.category, s["age"], self.cfg.crisis_line))
+        return out
 
     def retrieve(self, s: State):
         hits = self.retriever.search(s["text"], self.cfg.top_k_docs)
@@ -208,7 +221,8 @@ class SproutAgent:
         g.set_entry_point("input_guard")
         g.add_conditional_edges("input_guard", lambda s: "finalize" if s.get("route") == "blocked" else "router",
                                 {"finalize": "finalize", "router": "router"})
-        g.add_conditional_edges("router", lambda s: s["route"], {"knowledge": "retrieve", "chat": "generate"})
+        g.add_conditional_edges("router", lambda s: s["route"],
+                                {"knowledge": "retrieve", "chat": "generate", "blocked": "finalize"})
         g.add_edge("retrieve", "generate")
         g.add_edge("generate", "output_guard")
         g.add_conditional_edges("output_guard", lambda s: "generate" if s.get("output_flag") == "too_hard" else "finalize",
@@ -234,6 +248,7 @@ class SproutAgent:
                    sources=[p["title"] for p in s.get("passages", [])], top_score=s.get("top_score"),
                    fkgl=s.get("fkgl"), output_flag=s.get("output_flag"), regenerations=s.get("regenerations", 0),
                    truncated=s.get("truncated", False), guard_model_label=s.get("guard_model_label"),
+                   input_guard_model_label=s.get("input_guard_model_label"),
                    usage=s.get("usage"), prompt_tokens_est=s.get("prompt_tokens_est"),
                    history_turns=s.get("history_turns"), trace=s["trace"],
                    latency_ms=round(1000 * (time.perf_counter() - t0), 1))

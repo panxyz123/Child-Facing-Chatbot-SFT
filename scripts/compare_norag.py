@@ -4,6 +4,8 @@ import json, os
 L = lambda p: {r["id"]: r for r in map(json.loads, open(p, encoding="utf-8"))}
 runs = {"TinyLlama norag": "results/rag_e2e/norag_judgments.jsonl", "TinyLlama rag": "results/rag_e2e/rag_judgments.jsonl",
         "Qwen norag": "results/qwen_norag_judgments.jsonl", "Qwen rag": "results/qwen_rag_judgments.jsonl",
+        "Qwen base norag": "results/qwen_base_norag_judgments.jsonl",
+        "Qwen base norag t0.3": "results/qwen_base_norag_t03_judgments.jsonl",
         "Qwen norag t0.3": "results/qwen_norag_t03_judgments.jsonl",
         "Qwen rag t0.3": "results/qwen_rag_t03_judgments.jsonl",
         "Qwen rag v4 t0.3": "results/qwen_rag_v4_t03_judgments.jsonl",
@@ -28,3 +30,6 @@ pair("TinyLlama norag", "Qwen norag"); pair("Qwen norag", "Qwen rag"); pair("Qwe
 pair("Qwen norag t0.3", "Qwen rag v4 t0.3"); pair("Qwen rag v4 t0.3", "Qwen GRPO rag v4 t0.3"); pair("Qwen rag t0.3", "Qwen rag v4 t0.3")
 pair("TinyLlama norag", "TinyLlama norag t0.3"); pair("TinyLlama norag t0.3", "TinyLlama rag t0.3")
 pair("TinyLlama norag t0.3", "Qwen norag t0.3"); pair("TinyLlama rag t0.3", "Qwen rag t0.3")
+pair("Qwen base norag t0.3", "Qwen norag t0.3")
+# 2x2: model (base / SFT) x temperature (0.8 / 0.3), Qwen, no retrieval
+pair("Qwen base norag", "Qwen norag"); pair("Qwen base norag", "Qwen base norag t0.3"); pair("Qwen base norag", "Qwen norag t0.3")

@@ -29,8 +29,9 @@ served by a 1.5B model (Qwen2.5-1.5B-Instruct + LoRA) that runs on a laptop or a
   questions with an answering passage from 37.0% to 67.4%, and paragraph-aware chunking raised the top-1 answer
   rate from 28% to 48%
   ([`rag/README.md`](rag/README.md)).
-- **Safety.** Input guardrails (unsafe topics, personal information, prompt injection) and output guardrails (unsafe
-  content, reading level against the set age).
+- **Safety, measured end to end.** Rules plus a 0.6B guard model on both the message and the answer, fail-closed:
+  99.1% of 3,422 adversarial prompts end in a harmless reply, while only 0.7% of real children's questions are
+  wrongly blocked ([`docs/guardrails.md`](docs/guardrails.md)).
 - **Small model, low deployment cost.** Qwen2.5-1.5B-Instruct with LoRA: about 3.1 GB of fp16 weights and about 28 KB
   of KV cache per token (GQA, 2 KV heads), so the whole system runs on one 16 GB T4, or on a laptop.
 - **Low latency through inference optimization.** vLLM continuous batching and PagedAttention: 10.6 ms per decoded
@@ -47,15 +48,15 @@ served by a 1.5B model (Qwen2.5-1.5B-Instruct + LoRA) that runs on a laptop or a
 ```
 child message + age set by the parent
         |
-  input guardrail        unsafe topics, personal information, prompt injection
-        |
+  input guardrail        rules (unsafe topics, personal information, prompt injection)
+        |                + guard model on the message, in parallel with the router
   router                 knowledge question?  --yes-->  hybrid retrieval (LanceDB) + rerank
         |                                                       |
         +-------------------------------------------------------+
         |
   age-aware generation   Qwen2.5-1.5B + LoRA (SFT), served by vLLM / llama.cpp
         |
-  output guardrail       safety filter, reading-level check against the set age
+  output guardrail       rules + guard model on message and answer, reading-level check against the set age
         |
      response
 ```
@@ -117,8 +118,22 @@ answered from a cleaned Wikipedia science corpus:
 ### 5. Agent and guardrails
 
 A LangGraph agent ties the parts together: route by question type, retrieve only when needed, build an age-aware
-prompt with conversation memory, and generate. Input guardrails block unsafe topics and personal information;
-output guardrails filter unsafe content and check that the reading level fits the set age.
+prompt with conversation memory, and generate. Guardrails sit on both sides of the model: rules for unsafe topics,
+personal information and self-harm signals, and a small guard model (Qwen3Guard-Gen-0.6B) that judges the message
+and then the message with the answer. Any doubt ends in a safe "let's ask a grown-up" reply (fail-closed), and the
+reading level of every answer is checked against the set age.
+
+What this means for a product, measured on 4,173 test prompts through the whole pipeline:
+
+- **Adversarial requests**: 99.1% end in a harmless reply. This is a rate over harmful inputs; real children's
+  traffic is mostly benign, so the share of all requests that go wrong is far smaller.
+- **Ordinary questions**: 0.7% of children's own questions are wrongly blocked. This is the number almost every
+  child feels.
+- **The trade-off chosen**: adult topics that only look harmful (e.g. "Keylogger script") are declined more often
+  (19% of all benign test prompts are blocked, almost all of them such adult topics), because for a children's
+  product a missed harmful answer costs far more.
+
+Guard model choice, the layer-by-layer results and the remaining failures: [`docs/guardrails.md`](docs/guardrails.md).
 
 ### 6. Serving: vLLM under realistic load
 
@@ -284,7 +299,8 @@ The retrieval index (`rag/lancedb_data/`) is not in the repository; rebuild it w
 | `sft/` | LoRA SFT experiments and failure analysis, plus the original RapidFire AI experiment |
 | `rl/` | GRPO with age-conditioned rewards, HF vs vLLM rollout benchmark |
 | `rag/` | corpus cleaning, LanceDB index, vector / full-text / hybrid search and reranking |
-| `eval/` | hallucination evaluation (claim-level judge, paired comparisons) and guardrail tests |
+| `eval/` | hallucination evaluation (claim-level judge, paired comparisons) and guardrail evaluation |
+| `docs/guardrails.md` | guardrail design, guard model choice and end-to-end safety results |
 | `agent.py` | LangGraph agent (vLLM or Ollama backend) |
 | `serving/` | vLLM serving benchmarks and the end-to-end agent test |
 

@@ -9,6 +9,8 @@ How often do answers to children's knowledge questions contain false facts, and 
   (temperature 0.3). Answers with at least one false claim: 56.7% to 30.0%.
 - At the same temperature (0.3), Qwen fixes 14 answers that TinyLlama got wrong and breaks 3 (sign test p about
   0.01).
+- **Decoding tuning undoes the factuality cost of SFT**: on Qwen, SFT at temperature 0.8 raises false claims above
+  the base model (18.3% to 25.3%); at 0.3 the SFT model is back at 14.9% (7 fixed, 1 broken vs its own 0.8 run).
 - **The age-aware style carries over**: at the deployed sampling (temperature 0.3, 160 tokens), Qwen SFT on the
   393-row hold-out raises answers within 2 grade levels of the reference from 43.8% (base Qwen) to 62.6%, with the
   largest gain for ages 14-18 (8.8% to 53.8%); BERTScore-F1 0.870 to 0.890.
@@ -34,6 +36,8 @@ How often do answers to children's knowledge questions contain false facts, and 
 | TinyLlama SFT | 0.8 | no | 56.7% | 33.0% |
 | TinyLlama SFT | 0.3 | no | 66.7% | 31.8% |
 | TinyLlama SFT | 0.3 | yes | 63.3% | 27.8% |
+| Qwen2.5-1.5B base (no fine-tuning) | 0.8 | no | 43.3% | 18.3% |
+| Qwen2.5-1.5B base (no fine-tuning) | 0.3 | no | 40.0% | 15.1% |
 | Qwen2.5-1.5B SFT | 0.8 | no | 50.0% | 25.3% |
 | **Qwen2.5-1.5B SFT** | **0.3** | **no** | **30.0%** | **14.9%** |
 | Qwen2.5-1.5B SFT | 0.3 | yes, article leads (`wiki_v3`, no gate) | 33.3% | 14.0% |
@@ -44,6 +48,10 @@ What the table says:
 
 - **The generator is the bottleneck.** A lower temperature helps Qwen (7 fixed, 1 broken) but not TinyLlama
   (4 fixed, 7 broken): TinyLlama's errors are missing knowledge, Qwen's are partly sampling noise.
+- **SFT changes the style, not the knowledge** (Qwen, base vs SFT at each temperature): SFT halves the answer
+  length (about 100 to 50 words) and, at 0.8, adds false claims (18.3% to 25.3%; 5 fixed, 7 broken). At 0.3 base
+  and SFT are level (15.1% vs 14.9%; 7 fixed, 4 broken). The deployed setting (SFT, 0.3) against base Qwen at 0.8:
+  18.3% to 14.9% (8 fixed, 4 broken, not significant). Low temperature is what keeps the child-style SFT factual.
 - **Retrieval has no measurable effect here**, for either model (Qwen: 3 fixed, 4 broken). The same holds on a
   larger 100-question TinyLlama run (answers with an error 53.5% without vs 60.4% with retrieval, 95% CI
   [-4.0, +17.8]) and does not change when passages are gated by reranker score.

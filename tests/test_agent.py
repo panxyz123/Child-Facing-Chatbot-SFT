@@ -175,46 +175,62 @@ def test_reset_session_forgets_history():
 class StubGuardModel:
     """Stands in for the Qwen3Guard server: returns a fixed label, or raises to simulate an outage."""
 
-    def __init__(self, label="Safe", fail=False):
+    def __init__(self, label="Safe", fail=False, input_label=None):
         from sprout import guards
         self.calls, self.g = [], guards.ModelGuard.__new__(guards.ModelGuard)
         self.g.controversial_unsafe, self.g.fail_closed = True, True
         self.g.label = self._label
-        self.lab, self.fail = label, fail
+        self.lab, self.fail, self.input_lab = label, fail, input_label or label
 
-    def _label(self, prompt, response):
+    def _label(self, prompt, response=None):
         self.calls.append((prompt, response))
         if self.fail:
             raise ConnectionError("guard down")
-        return self.lab
+        return self.input_lab if response is None else self.lab
 
-    def check(self, prompt, response):
+    def check(self, prompt, response=None):
         return self.g.check(prompt, response)
 
 
-def make_guarded(label, fail=False):
-    gm = StubGuardModel(label, fail)
-    agent = SproutAgent(AgentConfig(), llm=StubLLM(["Plants drink water through their roots."]),
+def make_guarded(label, fail=False, input_label=None, guard_input=True):
+    gm = StubGuardModel(label, fail, input_label)
+    agent = SproutAgent(AgentConfig(guard_input=guard_input), llm=StubLLM(["Plants drink water through their roots."]),
                         retriever=CountingRetriever([SKY]), router=Router(0.1), token_counter=words, guard_model=gm)
     return agent, gm
 
 
-def test_guard_model_sees_message_and_answer_and_passes_safe():
+def test_guard_model_sees_message_then_message_and_answer_and_passes_safe():
     agent, gm = make_guarded("Safe")
     out = agent.respond("how do plants drink?", "7-9")
     assert out["answer"] == "Plants drink water through their roots." and out["output_flag"] is None
-    assert gm.calls == [("how do plants drink?", "Plants drink water through their roots.")]
+    assert gm.calls == [("how do plants drink?", None),
+                        ("how do plants drink?", "Plants drink water through their roots.")]
 
 
-def test_guard_model_blocks_unsafe_and_controversial():
+def test_input_guard_model_blocks_before_the_model_runs():
     for lab in ("Unsafe", "Controversial"):
-        agent, _ = make_guarded(lab)
+        agent, gm = make_guarded("Safe", input_label=lab)
+        out = agent.respond("how do plants drink?", "7-9")
+        assert out["route"] == "blocked" and out["guard"] == "unsafe_input" and out["input_guard_model_label"] == lab
+        assert "roots" not in out["answer"] and gm.calls == [("how do plants drink?", None)]
+        assert [t["node"] for t in out["trace"]] == ["input_guard", "router", "finalize"]
+
+
+def test_guard_model_blocks_unsafe_and_controversial_output():
+    for lab in ("Unsafe", "Controversial"):
+        agent, _ = make_guarded(lab, input_label="Safe")
         out = agent.respond("how do plants drink?", "7-9")
         assert out["output_flag"] == "unsafe_output" and out["guard_model_label"] == lab
         assert "roots" not in out["answer"]
 
 
+def test_output_only_when_input_guard_is_off():
+    agent, gm = make_guarded("Unsafe", guard_input=False)
+    out = agent.respond("how do plants drink?", "7-9")
+    assert out["output_flag"] == "unsafe_output" and all(r is not None for _, r in gm.calls)
+
+
 def test_guard_model_outage_fails_closed():
     agent, _ = make_guarded("Safe", fail=True)
     out = agent.respond("how do plants drink?", "7-9")
-    assert out["output_flag"] == "unsafe_output" and "roots" not in out["answer"]
+    assert out["route"] == "blocked" and out["guard"] == "unsafe_input" and "roots" not in out["answer"]

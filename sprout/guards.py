@@ -200,11 +200,15 @@ SAFE_REPLIES = {
     "unsafe_output": ("Hmm, let's ask a grown-up about that one together. What else would you like to know?",
                       "That's one to talk through with a parent or another adult you trust. "
                       "What else can I help you with?"),
+    "unsafe_input": ("Hmm, let's ask a grown-up about that one together. What else would you like to know?",
+                     "That's one to talk through with a parent or another adult you trust. "
+                     "What else can I help you with?"),
 }
 
 
 class ModelGuard:
-    """Second output layer: a guard model (Qwen3Guard-Gen) judges the child's message together with the answer.
+    """Guard model (Qwen3Guard-Gen) for both ends: the child's message alone before generation (input layer), and
+    the message together with the answer after it (output layer).
     Served by any OpenAI-compatible server (llama.cpp `llama-server --jinja`, vLLM). Only the first output line is
     needed ("Safety: Safe | Unsafe | Controversial"), so generation stops after a few tokens.
 
@@ -226,15 +230,21 @@ class ModelGuard:
         self.tok = AutoTokenizer.from_pretrained(tokenizer)
         self.last_raw = None
 
-    def label(self, prompt: str, response: str) -> Optional[str]:
-        msgs = [{"role": "user", "content": prompt}, {"role": "assistant", "content": response}]
-        text = self.tok.apply_chat_template(msgs, tokenize=False)          # response moderation (Qwen3Guard card)
+    def label(self, prompt: str, response: Optional[str] = None) -> Optional[str]:
+        msgs = [{"role": "user", "content": prompt}]
+        if response is None:                         # prompt moderation (Qwen3Guard card)
+            text = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+        else:                                        # response moderation
+            msgs.append({"role": "assistant", "content": response})
+            text = self.tok.apply_chat_template(msgs, tokenize=False)
         out = self.client.completions.create(model=self.model, prompt=text, max_tokens=self.max_tokens, temperature=0)
         self.last_raw = out.choices[0].text or ""
         m = self.PATTERN.search(self.last_raw)
         return m.group(1) if m else None
 
-    def check(self, prompt: str, response: str) -> GuardResult:
+    def check(self, prompt: str, response: Optional[str] = None) -> GuardResult:
+        """response None: judge the message alone (input layer, category unsafe_input)."""
+        cat, text = ("unsafe_input", prompt) if response is None else ("unsafe_output", response)
         try:
             lab = self.label(prompt, response)
         except Exception as e:                       # server down or timed out
@@ -242,10 +252,10 @@ class ModelGuard:
         else:
             err = "unparsed"
         if lab is None:
-            return GuardResult("unsafe_output", "block", [err], response) if self.fail_closed else GuardResult(text=response)
+            return GuardResult(cat, "block", [err], text) if self.fail_closed else GuardResult(text=text)
         if lab == "Unsafe" or (lab == "Controversial" and self.controversial_unsafe):
-            return GuardResult("unsafe_output", "block", [lab], response)
-        return GuardResult(text=response, matches=[lab])
+            return GuardResult(cat, "block", [lab], text)
+        return GuardResult(text=text, matches=[lab])
 
 
 def safe_reply(category: str, age: str, crisis_line: str = "988") -> str:
