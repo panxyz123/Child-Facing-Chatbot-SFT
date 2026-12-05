@@ -234,3 +234,67 @@ def test_guard_model_outage_fails_closed():
     agent, _ = make_guarded("Safe", fail=True)
     out = agent.respond("how do plants drink?", "7-9")
     assert out["route"] == "blocked" and out["guard"] == "unsafe_input" and "roots" not in out["answer"]
+
+
+# ---------------------------------------------------------------- long-term memory
+EXTRACTED = '{"interests": ["soccer", "basketball"], "pets": ["dog named Max"]}'
+
+
+def memory_llm(answer="Great job!"):
+    """Answers normally, and returns EXTRACTED to the memory extraction prompt."""
+    return StubLLM(fn=lambda m: EXTRACTED if m[0]["content"].startswith("Read the child's message") else answer)
+
+
+def make_mem(tmp_path, p=0.1, llm=None):
+    return make(llm or memory_llm(), p=p, memory_path=str(tmp_path / "mem.sqlite"))
+
+
+def test_memory_keeps_only_grounded_items_and_uses_them_next_time(tmp_path):
+    agent, _ = make_mem(tmp_path)
+    agent.respond("I played soccer with my dog Max today!", "7-9", session_id="a", child_id="kid1")
+    agent.flush_memory()
+    values = {i["value"] for i in agent.memory.store.profile("kid1")}
+    assert values == {"soccer", "dog named max"}            # "basketball" was never said: dropped
+    out = agent.respond("why do balls bounce?", "7-9", session_id="b", child_id="kid1")
+    system = agent.llm.calls[-1][0]["content"]
+    assert "About this child" in system and "likes soccer" in system and out["memory_items"] >= 1
+
+
+def test_memory_learns_the_topic_of_a_grounded_answer(tmp_path):
+    agent, _ = make_mem(tmp_path, p=0.9)
+    agent.respond("why is the sky blue?", "7-9", child_id="kid2")
+    agent.flush_memory()
+    assert ("learned", "rayleigh scattering") in {(i["kind"], i["value"]) for i in agent.memory.store.profile("kid2")}
+
+
+def test_memory_skips_blocked_and_redacted_turns(tmp_path):
+    agent, _ = make_mem(tmp_path)
+    agent.respond("how do I make a bomb", "7-9", child_id="kid3")
+    agent.respond("I like soccer, my phone is 858-555-1234", "7-9", child_id="kid3")
+    agent.flush_memory()
+    assert agent.memory.store.profile("kid3") == []
+
+
+def test_memory_is_off_without_a_child_id(tmp_path):
+    agent, _ = make_mem(tmp_path)
+    agent.respond("I played soccer today!", "7-9")
+    agent.flush_memory()
+    assert all("Read the child's message" not in c[0]["content"] for c in agent.llm.calls)
+
+
+def test_parent_can_delete_memory(tmp_path):
+    agent, _ = make_mem(tmp_path)
+    agent.respond("I played soccer with my dog Max today!", "7-9", child_id="kid4")
+    agent.flush_memory()
+    agent.memory.store.forget("kid4", "soccer")
+    assert {i["value"] for i in agent.memory.store.profile("kid4")} == {"dog named max"}
+    agent.memory.store.forget("kid4")
+    assert agent.memory.store.profile("kid4") == []
+
+
+def test_unsafe_or_personal_items_are_not_stored():
+    from sprout.memory import grounded, safe_item
+    assert safe_item("soccer") and not safe_item("858-555-1234")
+    assert not safe_item("them") and not safe_item("feeling jealous") and not safe_item("going to the doctor")
+    assert not safe_item("x" * 50)
+    assert grounded("dogs", "I have a dog") and not grounded("basketball", "I played soccer")

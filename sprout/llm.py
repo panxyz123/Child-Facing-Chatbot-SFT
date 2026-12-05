@@ -26,6 +26,12 @@ class ChatLLM:
     def __call__(self, messages: List[Dict[str, str]]) -> str:
         return self.chat(messages)[0]
 
+    def complete(self, messages: List[Dict[str, str]], max_tokens: int = 64) -> str:
+        """Deterministic short call for background tasks (memory extraction): temperature 0, few tokens."""
+        out = self.client.chat.completions.create(model=self.model, messages=messages, temperature=0,
+                                                  max_tokens=max_tokens, extra_body=self.extra)
+        return (out.choices[0].message.content or "").strip()
+
 
 class StubLLM:
     """For tests: a function of the messages, or a fixed list of replies returned in order."""

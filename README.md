@@ -34,14 +34,15 @@ served by a 1.5B model (Qwen2.5-1.5B-Instruct + LoRA) that runs on a laptop or a
   wrongly blocked ([`docs/guardrails.md`](docs/guardrails.md)).
 - **Small model, low deployment cost.** Qwen2.5-1.5B-Instruct with LoRA: about 3.1 GB of fp16 weights and about 28 KB
   of KV cache per token (GQA, 2 KV heads), so the whole system runs on one 16 GB T4, or on a laptop.
-- **Low latency through inference optimization.** vLLM continuous batching and PagedAttention: 10.6 ms per decoded
-  token at batch 1 (vs 26.6 ms with HF `generate`), up to 3.0x throughput under concurrency, and prefix caching that
-  cut time-to-first-token from 305 ms to 48 ms on shared prompts (TinyLlama, T4). vLLM rollouts also made GRPO
-  training steps 2.2x faster.
-- **Serving that scales with users, measured on real agent prompts.** On a MacBook Air, llama.cpp and vLLM
-  (vllm-metal) batch concurrent requests: at 8 users they deliver 7.1x and 6.1x Ollama's throughput with TTFT p95
-  under 0.3 s, while Ollama's MLX backend serves one request at a time (TTFT p95 15.7 s)
+- **Inference optimization on one T4.** vLLM continuous batching and PagedAttention: 2.4x faster decode (15 ms vs
+  37 ms per token) and 2.5x the throughput of HF `generate`, 64 concurrent users within the latency target, and
+  prefix caching that cuts time-to-first-token 5.1x (368 to 72 ms) on a shared block of retrieved facts. vLLM
+  rollouts also made GRPO training steps 2.2x faster.
+- **The whole agent on a laptop.** llama.cpp serves the generator and the guard model on a MacBook Air: 8.3 s (p50)
+  per answer for one child, of which the safety layers take under 0.8 s
   ([`serving/README.md`](serving/README.md)).
+- **Dual-layer memory.** Recent turns for the conversation, plus a per-child long-term profile (interests, pets,
+  topics learned) extracted in the background with grounding and privacy checks, at no measurable latency cost.
 
 ## System overview
 
@@ -55,10 +56,10 @@ child message + age set by the parent
         +-------------------------------------------------------+
         |
   age-aware generation   Qwen2.5-1.5B + LoRA (SFT), served by vLLM / llama.cpp
-        |
+        |                + recent turns + a short line from the child's long-term memory
   output guardrail       rules + guard model on message and answer, reading-level check against the set age
         |
-     response
+     response  ──>  long-term memory update (background): interests, pets, topics learned
 ```
 
 ## Components: why each part exists
@@ -135,6 +136,22 @@ What this means for a product, measured on 4,173 test prompts through the whole 
 
 Guard model choice, the layer-by-layer results and the remaining failures: [`docs/guardrails.md`](docs/guardrails.md).
 
+**Memory in two layers** (`sprout/memory.py`). The conversation keeps its last three turns (personal details
+redacted, stopped turns left out). Across conversations, each child has a small profile so answers can build on what
+they like and already asked about, e.g. explaining gravity with the soccer ball they mentioned:
+
+- **What is stored**: short derived items only (an interest, a pet, the title of a topic they asked about), never
+  the child's words. Feelings, health, family matters and personal information are never stored, even if the child
+  says them; parents can list and delete items, and items expire after 180 days.
+- **How items get in**: after the answer is sent, a background thread asks the generator for a JSON list of
+  interests and pets, then keeps an item only if it shares a word with what the child actually wrote (the 1.5B model
+  does invent items) and passes the privacy rules; topics come from the retrieved article, with no model call.
+  Hard checks in code, not instructions to the model: in the load test the model returned "jealous" and "them" as
+  interests despite being told not to, and only the code-level filters stopped them.
+- **How items are used**: at most three items (the child's top interests plus those most similar to the question)
+  become one line at the end of the system prompt, marked "use only if it helps", so the model does not bring them
+  up unprompted. When the prompt is too long, this line is dropped before the retrieved passages.
+
 ### 6. Serving: vLLM under realistic load
 
 The fine-tuned model is served with vLLM and measured under the workloads the agent actually produces:
@@ -145,6 +162,7 @@ The fine-tuned model is served with vLLM and measured under the workloads the ag
 - realistic output lengths, multi-turn chat and RAG prompts, and SLO-based load tests (TTFT, TPOT)
 - one load generator for every OpenAI-compatible server (`scripts/bench_openai.py`): Ollama, llama.cpp and
   vllm-metal on a laptop, vLLM on a GPU; details and results in [`serving/README.md`](serving/README.md)
+- the whole agent under load on a laptop (`scripts/bench_agent.py`): end-to-end latency and where it goes, per node
 
 ## Results (single T4)
 
@@ -264,6 +282,33 @@ Prefix caching cut time-to-first-token from 305 ms to 48 ms (6.3x) with 32 reque
 an upper bound since requests retrieving different documents share much less. With fixed output lengths static
 batching wastes nothing, which is why the gap narrows at 32 requests.
 
+## Limitations and future directions
+
+Limitations:
+
+- **Answers wait for the safety check.** Nothing is shown before the output guard passes it, so a child waits about
+  8 s on a laptop. This is deliberate (text that appears and is then withdrawn is not acceptable for children), but
+  long for a young child's attention.
+- **Safety numbers come from benchmarks and a model judge.** WildGuard judges harm, not suitability for a child;
+  the input guard layer was added after studying the test failures ([`docs/guardrails.md`](docs/guardrails.md)).
+- **Memory extraction is loose.** The 1.5B model often records a question's topic as an interest ("pumpkin" from a
+  question about pumpkins); grounding keeps items real but not always meaningful. Whether memory makes answers
+  better for children was not measured.
+- **Hallucination is reduced, not solved.** About 15% of claims in answers are still wrong; retrieval did not
+  lower it measurably ([`eval/README.md`](eval/README.md), [`rag/README.md`](rag/README.md)).
+- **Laptop serving does not scale past a family**; one T4 serves about 16 requests per second.
+
+Future directions:
+
+- A simple web front end and a stable hosted backend, so families can try it.
+- A parent dashboard: what the child asked about and what the memory holds, balancing the child's privacy with the
+  parent's view.
+- Personalization beyond facts: a learned sense of what explanations work for this child, updated asynchronously.
+- Faster answers: sentence-by-sentence release with per-sentence checks, shorter answers for younger children,
+  quantized models for laptops and phones.
+- Memory extraction limited to the child's statements about themselves, and an evaluation of whether memory helps.
+- Refusals in a child's voice in the SFT data, and an output check for misinformation, for the remaining jailbreaks.
+
 ## Setup
 
 ```
@@ -302,7 +347,8 @@ The retrieval index (`rag/lancedb_data/`) is not in the repository; rebuild it w
 | `eval/` | hallucination evaluation (claim-level judge, paired comparisons) and guardrail evaluation |
 | `docs/guardrails.md` | guardrail design, guard model choice and end-to-end safety results |
 | `agent.py` | LangGraph agent (vLLM or Ollama backend) |
-| `serving/` | vLLM serving benchmarks and the end-to-end agent test |
+| `serving/` | vLLM serving benchmarks (T4, laptop stacks) and the end-to-end agent load test |
+| `sprout/` | the agent package: graph, guardrails, retrieval, two-layer memory, tracing |
 
 Notebooks ending in `_v1data.ipynb` / `_v2data.ipynb` / `_v2data_dense.ipynb` are executed runs kept with their outputs
 (`rl/`: the first v2 GRPO run with the flat reward, and the final run with the dense reward); the notebooks

@@ -8,35 +8,52 @@ servers share one machine, as in deployment.
     # two llama-servers running: generator on 8080, guard on 8090
     VLLM_BASE_URL=http://localhost:8080/v1 SPROUT_GUARD_URL=http://localhost:8090/v1 \
         python scripts/bench_agent.py --tag mac_air          # -> results/serving/agent_mac_air.json
+    # with long-term memory: recall before generation, extraction in the background (same generator server)
+    SPROUT_MEMORY=logs/bench_memory.sqlite ... python scripts/bench_agent.py --tag mac_air_memory --children 5
 
 Closed loop: N workers, each sends the next question as soon as its previous answer is back. Each request uses its own
 session (no history). Nothing about the questions is stored, only their ids.
 """
-import argparse, collections, json, os, statistics, sys, threading, time
+import argparse, collections, json, os, random, statistics, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.getcwd())
 from sprout import AgentConfig, SproutAgent
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--tag", required=True)
-ap.add_argument("--questions", default="results/qwen_norag_questions.jsonl")
+ap.add_argument("--questions", default="data/children_sft_v2_splits/test.jsonl",
+                help="default: the 393-row test split, 49%% knowledge questions / 51%% chat, stories and "
+                     "narratives, all five age groups (shuffled with a fixed seed)")
 ap.add_argument("--concurrency", default="1,2,4")
 ap.add_argument("--requests", type=int, default=20, help="per level")
 ap.add_argument("--warmup", type=int, default=3)
+ap.add_argument("--children", type=int, default=0,
+                help="long-term memory: spread requests over this many child ids (needs SPROUT_MEMORY); 0 = off")
 a = ap.parse_args()
 
 qs = [json.loads(l) for l in open(a.questions, encoding="utf-8")]
+random.Random(0).shuffle(qs)
+if all("needs_knowledge" in q for q in qs):    # interleave so every prefix (each load level) keeps the file's mix
+    kn, ch = [q for q in qs if q["needs_knowledge"]], [q for q in qs if not q["needs_knowledge"]]
+    share, mixed = len(kn) / len(qs), []
+    while kn or ch:
+        take_kn = kn and (not ch or sum(q["needs_knowledge"] for q in mixed) < round((len(mixed) + 1) * share))
+        mixed.append((kn if take_kn else ch).pop(0))
+    qs = mixed
 cfg = AgentConfig(); cfg.trace_path = None
 agent = SproutAgent(cfg)
-print(f"generator {cfg.llm_base_url}, guard {cfg.guard_url} (input guard {'on' if cfg.guard_input else 'off'})")
+print(f"generator {cfg.llm_base_url}, guard {cfg.guard_url} (input guard {'on' if cfg.guard_input else 'off'}), "
+      f"memory {cfg.memory_path if a.children else 'off'}")
+child = lambda k: f"bench-child-{k % a.children}" if a.children else None
 if not cfg.guard_url:
     print("warning: SPROUT_GUARD_URL not set, guard model layers are off")
 pct = lambda xs, p: sorted(xs)[min(len(xs) - 1, int(round(p / 100 * (len(xs) - 1))))] if xs else None
 
 for i in range(a.warmup):
-    agent.respond(qs[i]["instruction"], qs[i]["age"], session_id=f"warm{i}", log=False)
+    agent.respond(qs[i]["instruction"], qs[i]["age"], session_id=f"warm{i}", log=False, child_id=child(i))
 
-summary = dict(tag=a.tag, generator=cfg.llm_base_url, guard=cfg.guard_url, guard_input=cfg.guard_input, levels=[])
+summary = dict(tag=a.tag, generator=cfg.llm_base_url, guard=cfg.guard_url, guard_input=cfg.guard_input,
+               memory_children=a.children, levels=[])
 os.makedirs("results/serving", exist_ok=True)
 with open(f"results/serving/agent_{a.tag}_requests.jsonl", "w") as f:
     for n in map(int, a.concurrency.split(",")):
@@ -51,10 +68,12 @@ with open(f"results/serving/agent_{a.tag}_requests.jsonl", "w") as f:
                 q = qs[k % len(qs)]
                 t0 = time.perf_counter()
                 try:
-                    out = agent.respond(q["instruction"], q["age"], session_id=f"c{n}-{k}", log=False); err = None
+                    out = agent.respond(q["instruction"], q["age"], session_id=f"c{n}-{k}", log=False,
+                                        child_id=child(k)); err = None
                 except Exception as e:
                     out, err = {}, f"{type(e).__name__}: {str(e)[:100]}"
                 r = dict(level=n, id=q["id"], e2e_ms=1000 * (time.perf_counter() - t0), error=err, route=out.get("route"),
+                         memory_items=out.get("memory_items"),
                          gate=out.get("gate"), blocked_by=out.get("guard") or out.get("output_flag"),
                          node_ms={t["node"]: t["ms"] for t in out.get("trace", [])})
                 with lock:
@@ -64,6 +83,8 @@ with open(f"results/serving/agent_{a.tag}_requests.jsonl", "w") as f:
         with ThreadPoolExecutor(n) as ex:
             list(ex.map(worker, range(n)))
         wall = time.perf_counter() - t0
+        if agent.memory is not None:
+            agent.flush_memory()                # background extractions finish before the next level starts
         ok = [r for r in rows if not r["error"]]
         nodes = collections.defaultdict(list)
         for r in ok:

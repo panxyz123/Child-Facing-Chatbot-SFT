@@ -1,0 +1,93 @@
+{
+ "tag": "mac_air_memory",
+ "generator": "http://localhost:8080/v1",
+ "guard": "http://localhost:8090/v1",
+ "guard_input": true,
+ "memory_children": 5,
+ "levels": [
+  {
+   "users": 1,
+   "requests": 20,
+   "errors": 0,
+   "wall_s": 185.2,
+   "req_per_s": 0.108,
+   "e2e_p50_ms": 8917.309625074267,
+   "e2e_p95_ms": 15170.941709075123,
+   "node_p50_ms": {
+    "input_guard": 0.1,
+    "router": 1089.7,
+    "retrieve": 1423.6,
+    "generate": 5614.9,
+    "output_guard": 392.2,
+    "finalize": 0.0
+   },
+   "node_p95_ms": {
+    "input_guard": 0.4,
+    "router": 1558.1,
+    "retrieve": 2275.2,
+    "generate": 11188.2,
+    "output_guard": 600.3,
+    "finalize": 0.0
+   },
+   "routes": {
+    "knowledge": 20
+   }
+  },
+  {
+   "users": 2,
+   "requests": 20,
+   "errors": 0,
+   "wall_s": 130.3,
+   "req_per_s": 0.153,
+   "e2e_p50_ms": 13157.978165894747,
+   "e2e_p95_ms": 19723.13120821491,
+   "node_p50_ms": {
+    "input_guard": 0.1,
+    "router": 1118.6,
+    "retrieve": 862.8,
+    "generate": 10027.0,
+    "output_guard": 1083.7,
+    "finalize": 0.0
+   },
+   "node_p95_ms": {
+    "input_guard": 0.3,
+    "router": 1351.1,
+    "retrieve": 2172.0,
+    "generate": 15298.2,
+    "output_guard": 1501.6,
+    "finalize": 0.0
+   },
+   "routes": {
+    "knowledge": 20
+   }
+  },
+  {
+   "users": 4,
+   "requests": 20,
+   "errors": 0,
+   "wall_s": 75.6,
+   "req_per_s": 0.265,
+   "e2e_p50_ms": 13705.0516246818,
+   "e2e_p95_ms": 23024.538250174373,
+   "node_p50_ms": {
+    "input_guard": 0.1,
+    "router": 1269.3,
+    "retrieve": 1462.0,
+    "generate": 10261.2,
+    "output_guard": 1655.4,
+    "finalize": 0.0
+   },
+   "node_p95_ms": {
+    "input_guard": 0.1,
+    "router": 2071.9,
+    "retrieve": 3829.8,
+    "generate": 19093.1,
+    "output_guard": 2851.6,
+    "finalize": 0.0
+   },
+   "routes": {
+    "knowledge": 20
+   }
+  }
+ ]
+}

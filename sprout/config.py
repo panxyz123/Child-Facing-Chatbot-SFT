@@ -23,6 +23,10 @@ class AgentConfig:
     repetition_penalty: float = 1.05
     max_tokens: int = 160                                        # GRPO max_completion_length
     history_turns: int = 3                                       # at most this many previous user/assistant pairs
+    # long-term memory (sprout/memory.py): per-child interests, pets and topics, updated after each answer
+    memory_path: Optional[str] = os.environ.get("SPROUT_MEMORY")  # e.g. logs/memory.sqlite; None = off
+    memory_max_items: int = 3                                    # items in the prompt line
+    memory_retention_days: int = 180
     context_tokens: int = 2048                                   # serving window (--max-model-len); Qwen allows more
     tokenizer: str = "Qwen/Qwen2.5-1.5B-Instruct"                # for prompt token budgeting
 
