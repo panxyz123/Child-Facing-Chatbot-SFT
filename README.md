@@ -356,3 +356,13 @@ without a suffix are the current versions, set up for v2. All notebooks run on C
 
 Not in the repo: LoRA adapters (about 100 MB each, to be published on the Hugging Face Hub) and the LanceDB index
 (`rag/lancedb_data/`, 2.2 GB; rebuild it with the notebooks in `rag/`).
+
+## Version note
+
+This repository presents the project as rebuilt since November 2026. The rebuild addressed limits of the first
+version (an age label guessed by a model rather than set by a parent, a 1.1B generator that hallucinated facts, a
+retrieval corpus that missed many children's questions) and reworked the agent: guard models on both sides of the
+generator, a relevance gate for retrieval, two-layer memory, and load tests on the production model. Many numbers
+changed as a result. The figures in this README and the folder READMEs are the current ones; some earlier
+descriptions of the project, including older résumé versions, may still quote first-version figures (TinyLlama-1.1B,
+measured before the rebuild), which are kept in the "v1" and "Earlier" sections for reference.
