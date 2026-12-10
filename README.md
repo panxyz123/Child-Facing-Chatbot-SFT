@@ -166,7 +166,7 @@ The fine-tuned model is served with vLLM and measured under the workloads the ag
 
 ## Results (single T4)
 
-One run, one seed per number. v1 and v2 use different test sets, so they are not directly comparable.
+One run, one seed per number.
 
 ### SFT on v2
 
@@ -225,6 +225,16 @@ FKGL within 2 grade levels by age group: 0-3 60.1% to 64.3%, 4-6 57.1% to 64.0%,
 - Teen answers remain too simple (median FKGL 0.8 below the reference for 14-18), so GRPO did not fix the gap the
   SFT failure analysis found.
 
+**Rollouts, HF `generate` vs vLLM** (same prompts and sampling, T4, measured in `rl/grpo_age_alignment_v1data.ipynb`):
+
+| | HF | vLLM | speedup |
+|---|---|---|---|
+| rollout throughput | 301 tokens/s | 2,440 tokens/s | 8.1x |
+| GRPO step time | 8.46 s | 3.78 s | 2.2x |
+
+The step gains less than the rollouts because training (forward, backward, reference log-probs) is not accelerated:
+with HF, generation was about 60% of a step; with vLLM the bottleneck moves to training.
+
 ### Hallucination and retrieval
 
 | | before | after |
@@ -233,54 +243,6 @@ FKGL within 2 grade levels by age group: 0-3 60.1% to 64.3%, 4-6 57.1% to 64.0%,
 | routed questions with an answering passage (181) | 37.0% | 67.4% (+ Simple English Wikipedia) |
 
 Details, method and limitations: [`eval/README.md`](eval/README.md), [`rag/README.md`](rag/README.md).
-
-### v1 dataset
-
-**SFT** (LoRA r=32 on all linear layers, lr 1e-4, alpha 64), 600-row hold-out:
-
-| | base TinyLlama | SFT |
-|---|---|---|
-| BERTScore-F1 | 0.848 | 0.883 |
-| FKGL within 2 grade levels of the reference | 35.0% | 59.3% |
-| mean FKGL gap to the reference | 3.46 | 2.16 |
-
-The 14-18 group did not improve; most rows labeled 14-18 turned out to be toddler utterances, which led to v2.
-
-**GRPO** on top of SFT (250 steps):
-
-| | SFT | SFT + GRPO |
-|---|---|---|
-| FKGL within 2 grade levels | 59.3% | 61.3% |
-| mean FKGL gap | 2.16 | 1.94 |
-| BERTScore-F1 | 0.883 | 0.883 |
-| age sensitivity: same input at 5 set ages, mean Spearman (set age vs FKGL) | 0.435 | 0.455 |
-| share of inputs with Spearman > 0.5 | 47.5% | 57.5% |
-
-The hold-out gain is about one standard error. The policy stayed close to SFT (KL about 0.01), and the reward
-(FKGL inside the age group's band) is not the same quantity as the hold-out metric (distance to each row's own
-reference); on v2 the readability reward measures that distance directly.
-
-**GRPO rollouts, HF `generate` vs vLLM** (same prompts and sampling):
-
-| | HF | vLLM | speedup |
-|---|---|---|---|
-| rollout throughput | 301 tokens/s | 2,440 tokens/s | 8.1x |
-| GRPO step time | 8.46 s | 3.78 s | 2.2x |
-
-The end-to-end gain is smaller than the rollout gain because training (forward, backward, reference log-probs) is
-not accelerated: with HF, generation was about 60% of a step; with vLLM the bottleneck moves to training.
-
-**Serving** (vLLM vs HF `generate`, base TinyLlama, 128-token outputs):
-
-| | HF | vLLM |
-|---|---|---|
-| decode time per token (batch 1) | 26.6 ms | 10.6 ms |
-| throughput, 8 concurrent requests | 214 tokens/s | 637 tokens/s (3.0x) |
-| throughput, 32 concurrent requests | 950 tokens/s | 1,541 tokens/s (1.6x) |
-
-Prefix caching cut time-to-first-token from 305 ms to 48 ms (6.3x) with 32 requests sharing a ~1.1k-token prefix,
-an upper bound since requests retrieving different documents share much less. With fixed output lengths static
-batching wastes nothing, which is why the gap narrows at 32 requests.
 
 ## Limitations and future directions
 
@@ -365,4 +327,5 @@ retrieval corpus that missed many children's questions) and reworked the agent: 
 generator, a relevance gate for retrieval, two-layer memory, and load tests on the production model. Many numbers
 changed as a result. The figures in this README and the folder READMEs are the current ones; some earlier
 descriptions of the project, including older résumé versions, may still quote first-version figures (TinyLlama-1.1B,
-measured before the rebuild), which are kept in the "v1" and "Earlier" sections for reference.
+measured before the rebuild). The first version's adapters were not kept and those figures are not reproduced here;
+the core metrics are the ones in this repository.
